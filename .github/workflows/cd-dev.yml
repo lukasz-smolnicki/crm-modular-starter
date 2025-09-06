@@ -1,0 +1,105 @@
+name: Dev CD
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: Build & Deploy API (dev)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auth to Google Cloud (JSON key)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY_JSON }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${{ vars.AR_HOST }}" --quiet
+
+      - name: Compute image tags (api)
+        id: api_tags
+        run: |
+          AR_HOST="${{ vars.AR_HOST }}"
+          AR_REPO="${{ vars.AR_REPO }}"
+          GCP_PROJECT="${{ vars.GCP_PROJECT }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image=${AR_HOST}/${GCP_PROJECT}/${AR_REPO}/api:dev-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "latest=${AR_HOST}/${GCP_PROJECT}/${AR_REPO}/api:dev-latest" >> "$GITHUB_OUTPUT"
+
+      - name: Build API image
+        run: docker build -f apps/api/Dockerfile -t "${{ steps.api_tags.outputs.image }}" .
+
+      - name: Push API image
+        run: |
+          docker push "${{ steps.api_tags.outputs.image }}"
+          docker tag "${{ steps.api_tags.outputs.image }}" "${{ steps.api_tags.outputs.latest }}"
+          docker push "${{ steps.api_tags.outputs.latest }}"
+
+      - name: Deploy API to Cloud Run
+        run: |
+          gcloud run deploy api-dev \
+            --image "${{ steps.api_tags.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 8080
+
+  web:
+    name: Build & Deploy Web (dev)
+    runs-on: ubuntu-latest
+    needs: api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auth to Google Cloud (JSON key)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY_JSON }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${{ vars.AR_HOST }}" --quiet
+
+      - name: Compute image tags (web)
+        id: web_tags
+        run: |
+          AR_HOST="${{ vars.AR_HOST }}"
+          AR_REPO="${{ vars.AR_REPO }}"
+          GCP_PROJECT="${{ vars.GCP_PROJECT }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image=${AR_HOST}/${GCP_PROJECT}/${AR_REPO}/web:dev-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "latest=${AR_HOST}/${GCP_PROJECT}/${AR_REPO}/web:dev-latest" >> "$GITHUB_OUTPUT"
+
+      - name: Build Web image
+        run: docker build -f apps/web/Dockerfile -t "${{ steps.web_tags.outputs.image }}" .
+
+      - name: Push Web image
+        run: |
+          docker push "${{ steps.web_tags.outputs.image }}"
+          docker tag "${{ steps.web_tags.outputs.image }}" "${{ steps.web_tags.outputs.latest }}"
+          docker push "${{ steps.web_tags.outputs.latest }}"
+
+      - name: Deploy Web to Cloud Run
+        run: |
+          gcloud run deploy web-dev \
+            --image "${{ steps.web_tags.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 8080
